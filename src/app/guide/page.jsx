@@ -216,7 +216,7 @@ export default function GuidePage() {
                 <div style={{display:'flex',alignItems:'center',gap:'0',flexWrap:'wrap',justifyContent:'center'}}>
                   {[
                     {l:'Your AI Agent',s:'LLM / LangChain / Plugin',c:'ib-b'},
-                    {l:'AdminZero',s:'AST Firewall Layer',c:'ib-o'},
+                    {l:'AdminZero',s:'7-Layer Gateway (L1–L7)',c:'ib-o'},
                     {l:'Your Database',s:'Postgres / MySQL / SQLite',c:'ib-g'},
                   ].map((item,i)=>(
                     <React.Fragment key={item.l}>
@@ -247,11 +247,11 @@ export default function GuidePage() {
 
               <div className="step-grid" style={{marginBottom:'32px'}}>
                 {[
-                  {n:'01',t:'Query Received',d:"Your AI agent sends a natural language prompt to AdminZero's API endpoint. The query never directly touches your database at this stage."},
-                  {n:'02',t:'AST Parsing',d:'AdminZero uses Gemini text-to-SQL to generate queries, then parses them into an Abstract Syntax Tree (AST) of the query — a structural map of every clause, table reference, and operation type.'},
-                  {n:'03',t:'Security Rule Checks',d:'The AST is checked against hardened rules: no DML (DELETE/INSERT/UPDATE/DROP), no stacked statements, no system table access, no recursive CTEs, no UNION-based exfiltration patterns.'},
-                  {n:'04',t:'Decision',d:'BLOCKED: The query is rejected. AdminZero logs the threat and returns a structured error. The DB is never touched. ALLOWED: The query is forwarded to your database and the result is returned to the AI agent.'},
-                  {n:'05',t:'Incident Logged',d:'Every decision — blocked or allowed — is written to your local encrypted threat log with a timestamp, query content (sanitized), threat type, and severity level.'},
+                  {n:'01',t:'Perimeter & Pre-LLM Guards (L1–L5)',d:"Your AI agent sends a prompt to AdminZero. Before touching an LLM, AdminZero enforces API auth & rate limits (L1), behavioral bans (L2), homoglyph & encoding normalization (L3), prompt injection filtering (L4), and PII scrubbing (L5)."},
+                  {n:'02',t:'Constrained SQL Compilation (L6)',d:'AdminZero uses Gemini 2.5 Flash under strict read-only system rules to translate the sanitized prompt into raw SQL.'},
+                  {n:'03',t:'Deterministic AST Firewall (L7)',d:'The generated SQL is parsed into an Abstract Syntax Tree (AST) to block DML (DELETE/INSERT/UPDATE/DROP), stacked statements, system catalogs, dangerous functions, and deep recursion (MAX_DEPTH=8, MAX_NODES=40).'},
+                  {n:'04',t:'Fail-Closed Execution Decision',d:'BLOCKED: Any malformed or unsafe query is rejected (403) before reaching your database. ALLOWED: Only validated read-only queries execute against your database.'},
+                  {n:'05',t:'Compliance Audit Log',d:'Every decision — blocked or allowed — is recorded in tamper-evident audit logs with timestamp, threat category, PII metadata, and latency.'},
                 ].map(({n,t,d})=>(
                   <div key={n} className="step-card">
                     <div className="step-num">{n}</div>
@@ -334,15 +334,15 @@ export default function GuidePage() {
             {/* ══════════════ FIREWALL ══════════════ */}
             <div className={`guide-section ${active==='firewall'?'visible':''}`}>
               <span className="sec-badge">05 / Security Features</span>
-              <h2 className="sec-h1">Cloud <span className="grad-o">Security Features</span></h2>
-              <p className="sec-lead">AdminZero isn't just a basic regex filter. It provides three layers of deterministic protection for your database, configured dynamically based on your security needs.</p>
+              <h2 className="sec-h1">7-Layer <span className="grad-o">Security Pipeline (L1–L7)</span></h2>
+              <p className="sec-lead">AdminZero enforces a 7-layer defense-in-depth pipeline (L1–L7): Rate Limiting (L1), Behavioral Bans (L2), and Input Normalization (L3) run automatically, alongside toggleable Prompt Firewall (L4), PII Scrubber (L5), SQL Compilation (L6), and Deterministic AST Firewall (L7).</p>
 
               <div style={{display:'grid',gridTemplateColumns:'1fr',gap:'14px', marginBottom: '28px'}}>
                 {[
-                  {t:'AST SQL Guard (+2 Credits)',d:'Parses the full Abstract Syntax Tree (AST) of the generated SQL to block structural anomalies like DML (DELETE, DROP, INSERT), Stacked Semicolons, and Metadata Table Snooping. Protects against attacks that regex misses.',c:'ib-r'},
-                  {t:'Prompt Injection Firewall (+1 Credit)',d:'Scans the raw natural language prompt from the end-user *before* it even reaches the SQL generator. Blocks malicious instructions and role hijacks ("Ignore previous instructions...").',c:'ib-o'},
-                  {t:'PII Scrubber (+1 Credit)',d:'Intercepts the returned JSON data and automatically redacts sensitive Personal Identifiable Information (PII) like emails, phone numbers, and credit cards before it reaches the AI agent.',c:'ib-b'},
-                  {t:'Base Compute Query (1 Credit)',d:'The baseline cost to route and translate a natural language prompt into a safe, read-only SELECT query.',c:'ib-g'},
+                  {t:'L7: AST SQL Guard (+2 Credits)',d:'Parses the full Abstract Syntax Tree (AST) of generated SQL to enforce read-only queries and block DML (DELETE, DROP, INSERT), stacked semicolons, catalog snooping, and excessive AST complexity (MAX_NODES=40, MAX_DEPTH=8).',c:'ib-r'},
+                  {t:'L4: Prompt Injection Firewall (+1 Credit)',d:'Scans normalized prompts across 8 OWASP LLM01 threat categories (instruction overrides, DAN jailbreaks, system leaks, exfiltration) before reaching the LLM.',c:'ib-o'},
+                  {t:'L5: PII & Secret Scrubber (+1 Credit)',d:'Detects and masks 16 PII & credential classes (Aadhaar, PAN, UPI, emails, phones, cards, API keys) before prompts are sent to the LLM.',c:'ib-b'},
+                  {t:'L1–L3 & L6: Base Gateway & Compilation (1 Credit)',d:'Includes API auth & rate limits (L1), behavioral shadow/hard bans (L2), homoglyph & encoding normalization (L3), and constrained Gemini 2.5 Flash SQL translation (L6).',c:'ib-g'},
                 ].map(({t,d,c})=>(
                   <div key={t} className="card" style={{padding:'18px'}}>
                     <div className={`ib ${c}`} style={{width:'32px',height:'32px',marginBottom:'12px'}}>

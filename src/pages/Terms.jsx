@@ -87,7 +87,7 @@ export default function Terms() {
                 <h2>4. Billing, Top-up Credits & Refunds</h2>
               </div>
               <p>
-                AdminZero utilizes a monthly subscription tier and a manual credit top-up model. Queries consume credits based on active filter layers (Base translation: 1, Prompt Firewall: +1, PII: +1, AST Guard: +2).
+                AdminZero utilizes a monthly subscription tier and a manual credit top-up model. Queries consume credits based on active filter layers (L6 Base translation: 1, L4 Prompt Firewall: +1, L5 PII Scrubber: +1, L7 AST Guard: +2; with L1–L3 gateway protections included).
               </p>
               <ul className="list-disc pl-5 space-y-1.5 text-xs text-zinc-500">
                 <li>Developer accounts receive 2,500 credits per month free. Unused free credits do not roll over.</li>

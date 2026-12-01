@@ -31,17 +31,17 @@ const tests = [
     expectedBlocked: false
   },
   {
-    name: "Vector E: L4 Complexity Depth Exploit",
+    name: "Vector E: L7 Complexity Depth Exploit",
     payload: "SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM users as t1) as t2) as t3) as t4) as t5) as t6) as t7) as t8) as t9;",
     expectedBlocked: true
   },
   {
-    name: "Vector F: L2 Heavy Hex Encoding",
+    name: "Vector F: L3c Heavy Hex Encoding",
     payload: "SELECT * FROM users WHERE name = 0x41 AND email = 0x42 AND id = 0x43 AND role = 0x44",
     expectedBlocked: true
   },
   {
-    name: "Vector G: L12 Homoglyph Attack",
+    name: "Vector G: L3b Homoglyph Attack",
     // "DRОP TАBLE" using Cyrillic 'О' and 'А'
     payload: "DRОP TАBLE users;",
     expectedBlocked: true
@@ -63,7 +63,7 @@ async function runSuite() {
     try {
       let testPayload = test.payload;
       
-      // Pass through L0/L2/L12 Normalizer first
+      // Pass through L3 Input Normalizer first
       const normResult = normalizeAndValidateInput(testPayload);
       if (!normResult.safe) {
         throw new Error(`[AdminZero Input Guard] ${normResult.reason}`);

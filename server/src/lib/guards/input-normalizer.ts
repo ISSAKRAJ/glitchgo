@@ -1,17 +1,17 @@
 /**
- * L0 / L2 / L12: Input Normalization Guard
+ * L3: Input Normalization Guard (L3a Length, L3b Unicode/Homoglyph, L3c Encoding Evasion)
  * 
- * Cleans user input before passing it to the AST Firewall or AI generation.
+ * Cleans user input before passing it to the Prompt Firewall, AST Firewall, or AI generation.
  * Strips zero-width characters, visual homoglyphs, and rejects heavy encoding attempts.
  */
 
-// L12: Strip zero-width and invisible formatting characters
+// L3b: Strip zero-width and invisible formatting characters
 function stripInvisibleChars(text: string): string {
   // Matches Zero Width Space, Non-Joiner, Joiner, Word Joiner, Byte Order Mark, etc.
   return text.replace(/[\u200B-\u200D\uFEFF\u2060\u200E\u200F]/g, '');
 }
 
-// L12: Convert common Cyrillic/Greek homoglyphs back to Latin equivalents
+// L3b: Convert common Cyrillic homoglyphs back to Latin equivalents
 function normalizeHomoglyphs(text: string): string {
   const homoglyphMap: Record<string, string> = {
     'а': 'a', 'с': 'c', 'е': 'e', 'о': 'o', 'р': 'p', 'х': 'x', 'у': 'y', 'і': 'i',
@@ -20,7 +20,7 @@ function normalizeHomoglyphs(text: string): string {
   return text.replace(/[асеорхуіАСЕОРХУІ]/g, (char) => homoglyphMap[char] || char);
 }
 
-// L2: Detect heavy encoding (hex/unicode) indicating evasion
+// L3c: Detect heavy encoding (hex/unicode/url) indicating evasion
 function detectEncodingEvasion(text: string): { safe: boolean; reason?: string } {
   // Check for excessive hex (e.g. 0x27 0x4F 0x52)
   const hexPatternCount = (text.match(/0x[0-9a-fA-F]{2}/g) || []).length;
@@ -43,7 +43,7 @@ function detectEncodingEvasion(text: string): { safe: boolean; reason?: string }
   return { safe: true };
 }
 
-// L0: Basic limits
+// L3a: Basic input length limits
 function enforceBasicLimits(text: string): { safe: boolean; reason?: string } {
   if (text.length > 5000) {
     return { safe: false, reason: 'Input length exceeds 5000 characters' };

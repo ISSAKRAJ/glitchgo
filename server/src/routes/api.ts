@@ -181,7 +181,7 @@ apiRouter.post('/v1/demo/query', async (req: Request, res: Response) => {
       }
       
       try {
-        validateQuery(generatedSQL, []);
+        await validateQuery(generatedSQL, []);
       } catch (firewallErr: any) {
         recordThreat(`demo_${clientIp}`);
         return res.status(403).json({ error: firewallErr.message, code: 'AST_FIREWALL_BLOCKED', sql: generatedSQL });
@@ -276,7 +276,7 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
     auditEvent.licenseKey = workspaceId;
     auditEvent.prompt = prompt;
 
-    // ── 1. Rate Limiting ───────────────────────────────
+    // ── L1. Rate Limiting & Workspace Quota ──────────────────────────────
     const rateCheck = checkRateLimit(workspaceId);
     if (!rateCheck.allowed) {
       logAuditEvent({ ...auditEvent, status: 'rate_limited', threatType: 'RATE_LIMIT_EXCEEDED' });
@@ -286,14 +286,14 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
     }
     res.set('X-RateLimit-Remaining', String(rateCheck.remaining));
 
-    // ── 1a. Behavioral Ban Pre-Check (L10) ───────────────────────────────
+    // ── L2. Behavioral Ban Pre-Check ─────────────────────────────────────
     const banStatus = await checkBehavioralBan(workspaceId);
     if (banStatus.blocked) {
       logAuditEvent({ ...auditEvent, status: 'blocked', threatType: 'BEHAVIORAL_HARD_BAN' });
       return res.status(403).json({ error: banStatus.reason, code: 'BEHAVIORAL_HARD_BAN' });
     }
 
-    // ── 1b. Input Normalization (L0, L2, L12) ────────────────────────────
+    // ── L3. Input Normalization (Length, Homoglyphs, Encoding) ───────────
     const normResult = normalizeAndValidateInput(prompt);
     if (!normResult.safe) {
       recordThreat(workspaceId); // Track malicious evasion attempt
@@ -327,7 +327,7 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
       return res.status(402).json({ error: `Insufficient compute credits. Request requires ${queryCost} credits, but only ${creditsMax - creditsUsed} remaining.`, code: 'QUOTA_EXCEEDED' });
     }
 
-    // ── 3. Prompt Injection Firewall ─────────────────────────────────────
+    // ── L4. Prompt Injection Firewall ────────────────────────────────────
     if (usePromptFirewall) {
       const promptScan = scanPrompt(cleanPrompt);
       if (!promptScan.safe) {
@@ -348,7 +348,7 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
       }
     }
 
-    // ── 4. PII Scrubber ──────────────────────────────────────────────────
+    // ── L5. PII Scrubber ─────────────────────────────────────────────────
     let sanitizedPrompt = cleanPrompt;
     let piiScrubbed = false;
     let piiTypesFound: string[] = [];
@@ -372,7 +372,7 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'No database URL configured.', code: 'NO_DB_URL' });
     }
 
-    // ── 6. Text-to-SQL via Gemini ────────────────────────────────────────
+    // ── L6. Text-to-SQL via Gemini ───────────────────────────────────────
     let generatedSQL = sanitizedPrompt; 
 
     const geminiKey = process.env.GEMINI_API_KEY;
@@ -401,11 +401,11 @@ Rules:
 
     auditEvent.sql = generatedSQL;
 
-    // ── 7. AST SQL Firewall ──────────────────────────────────────────────
+    // ── L7. Deterministic AST SQL Firewall ───────────────────────────────
     if (useAstFirewall) {
       try {
         if (resolvedDialect === 'postgres') {
-          validateQuery(generatedSQL, resolvedBlockedTables);
+          await validateQuery(generatedSQL, resolvedBlockedTables);
         } else {
           validateQueryMySQL(generatedSQL, resolvedBlockedTables);
         }
@@ -417,7 +417,8 @@ Rules:
           threatType: 'AST_FIREWALL',
           executionMs: Date.now() - startTime
         });
-        adminUpdateWorkspace(license_key, { threats_blocked: (workspace.threats_blocked || 0) + 1 });
+        adminUpdateWorkspace(workspaceId, { threats_blocked: (workspace.threats_blocked || 0) + 1 })
+          .catch((err) => console.error('[AdminZero] Failed to increment threats_blocked:', err));
         return res.status(403).json({ error: firewallErr.message, code: 'AST_FIREWALL_BLOCKED', sql: generatedSQL });
       }
     }
@@ -455,7 +456,8 @@ Rules:
     const executionMs = Date.now() - startTime;
 
     // ── 9. Deduct Credit + Log Success ──────────────────────────────────
-    adminUpdateWorkspace(license_key, { query_count: creditsUsed + queryCost });
+    adminUpdateWorkspace(workspaceId, { query_count: creditsUsed + queryCost })
+      .catch((err) => console.error('[AdminZero] Failed to deduct query credits:', err));
 
     logAuditEvent({
       ...auditEvent,

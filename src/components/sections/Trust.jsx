@@ -5,8 +5,8 @@ import { Zap, GraduationCap, CheckCircle2 } from 'lucide-react';
 const trustItems = [
   {
     icon: <Zap size={24} className="text-brand-orange" />,
-    text: "Dual-Layer Security",
-    desc: "Strict read-only constraints backed by secondary local regex validation."
+    text: "7-Layer Security (L1–L7)",
+    desc: "Auth & rate limits, behavioral bans, input normalization, prompt WAF, PII scrubbing, and deterministic AST SQL validation."
   },
   {
     icon: <img src="/msme-logo.png" alt="MSME Logo" className="h-7 w-auto object-contain" />,

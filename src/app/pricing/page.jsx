@@ -226,20 +226,20 @@ export default function PricingPage() {
               💡 Understanding the Compute Credit System
             </h3>
             <p className="text-xs text-zinc-400 leading-relaxed mb-4">
-              Unlike static request counters, AdminZero dynamically allocates computing power based on the security layers you enable:
+              AdminZero runs a 7-layer security pipeline (L1–L7). Rate Limiting (L1), Behavioral Bans (L2), and Input Normalization (L3) are always active on every request; compute credits scale dynamically based on the optional inspection layers you toggle:
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs font-mono">
               <div className="bg-zinc-900/60 p-4 rounded-xl border border-zinc-900">
-                <div className="font-bold text-brand-orange mb-1">AST Query Guard</div>
-                <div className="text-[10px] text-zinc-500">Consumes +2 Credits per query. Scans query syntax to block dangerous commands (DROP, DELETE, TRUNCATE).</div>
+                <div className="font-bold text-brand-orange mb-1">L7: AST Query Guard</div>
+                <div className="text-[10px] text-zinc-500">Consumes +2 Credits per query. Scans AST structure to block dangerous commands (DROP, DELETE, TRUNCATE) &amp; complexity exploits.</div>
               </div>
               <div className="bg-zinc-900/60 p-4 rounded-xl border border-zinc-900">
-                <div className="font-bold text-brand-orange mb-1">Prompt Firewall</div>
-                <div className="text-[10px] text-zinc-500">Consumes +1 Credit per query. Blocks adversarial LLM jailbreaks and role-playing prompts.</div>
+                <div className="font-bold text-brand-orange mb-1">L4: Prompt Firewall</div>
+                <div className="text-[10px] text-zinc-500">Consumes +1 Credit per query. Blocks adversarial LLM jailbreaks and role-playing prompts across 8 OWASP categories.</div>
               </div>
               <div className="bg-zinc-900/60 p-4 rounded-xl border border-zinc-900">
-                <div className="font-bold text-brand-orange mb-1">PII Scrubber</div>
-                <div className="text-[10px] text-zinc-500">Consumes +1 Credit per query. Automatically masks private info (emails, credentials, credit cards).</div>
+                <div className="font-bold text-brand-orange mb-1">L5: PII Scrubber</div>
+                <div className="text-[10px] text-zinc-500">Consumes +1 Credit per query. Automatically masks 16 PII classes (Aadhaar, PAN, emails, credentials, cards) before LLM calls.</div>
               </div>
             </div>
           </div>

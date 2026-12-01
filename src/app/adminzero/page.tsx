@@ -227,15 +227,16 @@ export default function DemoPlayground() {
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-              <h2 className="text-sm font-bold text-white mb-4 flex items-center gap-2">
+              <h2 className="text-sm font-bold text-white mb-1 flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-orange-400" />
-                Firewall Configuration
+                7-Layer Firewall Config (L1–L7)
               </h2>
+              <p className="text-[10px] text-slate-500 mb-4">L1 Rate Limit, L2 Behavioral Guard, and L3 Input Normalizer run automatically on the gateway.</p>
               <div className="space-y-4">
                 <label className="flex items-center justify-between cursor-pointer group">
                   <div>
-                    <div className="text-sm font-bold text-slate-200 group-hover:text-orange-400 transition-colors">AST SQL Guard</div>
-                    <div className="text-[10px] text-slate-500">+2 Credits. Blocks DML & Stacked Queries.</div>
+                    <div className="text-sm font-bold text-slate-200 group-hover:text-orange-400 transition-colors">L7: AST SQL Guard</div>
+                    <div className="text-[10px] text-slate-500">+2 Credits. Blocks DML, Stacked Queries &amp; Depth &gt; 8.</div>
                   </div>
                   <div className={`w-10 h-5 rounded-full flex items-center p-1 transition-colors ${features.ast ? 'bg-orange-500' : 'bg-slate-700'}`}>
                     <div className={`w-3 h-3 rounded-full bg-white transition-transform ${features.ast ? 'translate-x-5' : 'translate-x-0'}`} />
@@ -245,8 +246,8 @@ export default function DemoPlayground() {
                 
                 <label className="flex items-center justify-between cursor-pointer group">
                   <div>
-                    <div className="text-sm font-bold text-slate-200 group-hover:text-orange-400 transition-colors">Prompt Firewall</div>
-                    <div className="text-[10px] text-slate-500">+1 Credit. Blocks Role Hijacks.</div>
+                    <div className="text-sm font-bold text-slate-200 group-hover:text-orange-400 transition-colors">L4: Prompt Firewall</div>
+                    <div className="text-[10px] text-slate-500">+1 Credit. Blocks Jailbreaks &amp; Role Hijacks.</div>
                   </div>
                   <div className={`w-10 h-5 rounded-full flex items-center p-1 transition-colors ${features.prompt ? 'bg-orange-500' : 'bg-slate-700'}`}>
                     <div className={`w-3 h-3 rounded-full bg-white transition-transform ${features.prompt ? 'translate-x-5' : 'translate-x-0'}`} />
@@ -256,8 +257,8 @@ export default function DemoPlayground() {
 
                 <label className="flex items-center justify-between cursor-pointer group">
                   <div>
-                    <div className="text-sm font-bold text-slate-200 group-hover:text-orange-400 transition-colors">PII Scrubber</div>
-                    <div className="text-[10px] text-slate-500">+1 Credit. Redacts sensitive data.</div>
+                    <div className="text-sm font-bold text-slate-200 group-hover:text-orange-400 transition-colors">L5: PII Scrubber</div>
+                    <div className="text-[10px] text-slate-500">+1 Credit. Redacts Aadhaar, PAN, Email &amp; Phone.</div>
                   </div>
                   <div className={`w-10 h-5 rounded-full flex items-center p-1 transition-colors ${features.pii ? 'bg-orange-500' : 'bg-slate-700'}`}>
                     <div className={`w-3 h-3 rounded-full bg-white transition-transform ${features.pii ? 'translate-x-5' : 'translate-x-0'}`} />

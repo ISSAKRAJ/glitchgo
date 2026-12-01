@@ -1,6 +1,7 @@
 import { parse } from 'pgsql-ast-parser';
 
 /**
+ * L7: Deterministic AST SQL Firewall
  * Deterministically validates the security of a given SQL query using a recursive fail-closed AST scanner.
  * Specifically protects against Prompt-to-SQL (P2SQL) Injection vectors (OWASP LLM01).
  *
@@ -53,10 +54,10 @@ export async function validateQuery(
 
     nodeCount++;
     if (nodeCount > MAX_NODES) {
-      throw new Error(`[AdminZero L4 Guard] THREAT BLOCKED: Query complexity exceeded (Node limit: ${MAX_NODES}).`);
+      throw new Error(`[AdminZero L7 Guard] THREAT BLOCKED: Query complexity exceeded (Node limit: ${MAX_NODES}).`);
     }
     if (depth > MAX_DEPTH) {
-      throw new Error(`[AdminZero L4 Guard] THREAT BLOCKED: Query recursion depth exceeded (Depth limit: ${MAX_DEPTH}).`);
+      throw new Error(`[AdminZero L7 Guard] THREAT BLOCKED: Query recursion depth exceeded (Depth limit: ${MAX_DEPTH}).`);
     }
 
     // Check node statement type

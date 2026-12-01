@@ -470,7 +470,7 @@ export default function AdminZeroTab({ user, supabase }) {
                 Cloud API — Use Anywhere
               </h2>
               <p className="text-xs text-zinc-400 mt-2 leading-relaxed">
-                Configure your API security layers below. These settings apply to all requests sent via this License Key.
+                Configure your toggleable security layers below (L4, L5, L7). Gateway Rate Limits (L1), Behavioral Bans (L2), and Input Normalization (L3) are always enforced automatically.
               </p>
             </div>
           </div>
@@ -478,40 +478,40 @@ export default function AdminZeroTab({ user, supabase }) {
           {/* Features Toggles */}
           <div className="space-y-4">
             <span className="text-[9px] text-zinc-500 font-mono uppercase block font-bold tracking-widest flex justify-between">
-              <span>Step 1 — Firewall Configuration</span>
+              <span>Step 1 — 7-Layer Firewall Configuration (L1–L7)</span>
               {configSaving && <span className="text-brand-orange animate-pulse">Saving...</span>}
             </span>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="flex flex-col bg-zinc-950 border border-zinc-900 rounded-xl p-4 cursor-pointer hover:border-zinc-800 transition-colors group">
                 <div className="flex justify-between items-center mb-2">
-                  <span className="text-xs font-bold text-slate-200 group-hover:text-brand-orange transition-colors">AST SQL Guard</span>
+                  <span className="text-xs font-bold text-slate-200 group-hover:text-brand-orange transition-colors">L7: AST SQL Guard</span>
                   <div className={`w-8 h-4 rounded-full flex items-center p-0.5 transition-colors ${features.ast ? 'bg-brand-orange' : 'bg-slate-700'}`}>
                     <div className={`w-3 h-3 rounded-full bg-white transition-transform ${features.ast ? 'translate-x-4' : 'translate-x-0'}`} />
                   </div>
                 </div>
-                <span className="text-[9px] text-zinc-500 font-mono">Blocks DML (DROP/DELETE) & stacked queries (+2 Credits)</span>
+                <span className="text-[9px] text-zinc-500 font-mono">Blocks DML (DROP/DELETE), stacked queries &amp; complexity exploits (+2 Credits)</span>
                 <input type="checkbox" className="hidden" checked={features.ast} onChange={() => handleToggle('ast')} />
               </label>
 
               <label className="flex flex-col bg-zinc-950 border border-zinc-900 rounded-xl p-4 cursor-pointer hover:border-zinc-800 transition-colors group">
                 <div className="flex justify-between items-center mb-2">
-                  <span className="text-xs font-bold text-slate-200 group-hover:text-brand-orange transition-colors">Prompt Firewall</span>
+                  <span className="text-xs font-bold text-slate-200 group-hover:text-brand-orange transition-colors">L4: Prompt Firewall</span>
                   <div className={`w-8 h-4 rounded-full flex items-center p-0.5 transition-colors ${features.prompt ? 'bg-brand-orange' : 'bg-slate-700'}`}>
                     <div className={`w-3 h-3 rounded-full bg-white transition-transform ${features.prompt ? 'translate-x-4' : 'translate-x-0'}`} />
                   </div>
                 </div>
-                <span className="text-[9px] text-zinc-500 font-mono">Blocks jailbreaks & role hijacking (+1 Credit)</span>
+                <span className="text-[9px] text-zinc-500 font-mono">Blocks jailbreaks &amp; role hijacking across 8 OWASP categories (+1 Credit)</span>
                 <input type="checkbox" className="hidden" checked={features.prompt} onChange={() => handleToggle('prompt')} />
               </label>
 
               <label className="flex flex-col bg-zinc-950 border border-zinc-900 rounded-xl p-4 cursor-pointer hover:border-zinc-800 transition-colors group">
                 <div className="flex justify-between items-center mb-2">
-                  <span className="text-xs font-bold text-slate-200 group-hover:text-brand-orange transition-colors">PII Scrubber</span>
+                  <span className="text-xs font-bold text-slate-200 group-hover:text-brand-orange transition-colors">L5: PII Scrubber</span>
                   <div className={`w-8 h-4 rounded-full flex items-center p-0.5 transition-colors ${features.pii ? 'bg-brand-orange' : 'bg-slate-700'}`}>
                     <div className={`w-3 h-3 rounded-full bg-white transition-transform ${features.pii ? 'translate-x-4' : 'translate-x-0'}`} />
                   </div>
                 </div>
-                <span className="text-[9px] text-zinc-500 font-mono">Auto-redacts sensitive data in API responses (+1 Credit)</span>
+                <span className="text-[9px] text-zinc-500 font-mono">Auto-redacts 16 PII classes (Aadhaar, PAN, Email, Cards) before LLM (+1 Credit)</span>
                 <input type="checkbox" className="hidden" checked={features.pii} onChange={() => handleToggle('pii')} />
               </label>
             </div>

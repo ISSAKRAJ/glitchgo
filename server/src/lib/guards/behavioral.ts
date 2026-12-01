@@ -1,5 +1,5 @@
 /**
- * L10: Behavioral Guard
+ * L2: Behavioral Guard
  * 
  * Tracks threat incidents in-memory per Workspace ID.
  * Triggers artificial latency (shadow ban) and HTTP 403 (hard ban) upon abuse.
@@ -61,7 +61,7 @@ export async function checkBehavioralBan(workspaceId: string): Promise<{ blocked
   if (state.count >= HARD_BAN_THRESHOLD) {
     return { 
       blocked: true, 
-      reason: '[AdminZero L10 Guard] HARD BAN ACTIVE: Excessive malicious queries detected from this workspace. Access revoked for 1 hour.' 
+      reason: '[AdminZero L2 Guard] HARD BAN ACTIVE: Excessive malicious queries detected from this workspace. Access revoked for 1 hour.' 
     };
   }
 

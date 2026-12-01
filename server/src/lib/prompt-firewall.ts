@@ -1,5 +1,5 @@
 /**
- * AdminZero Prompt Injection Firewall
+ * L4: AdminZero Prompt Injection Firewall
  * Detects and blocks prompt injection / jailbreak attempts before they reach any LLM.
  * Protects against OWASP LLM01: Prompt Injection.
  */

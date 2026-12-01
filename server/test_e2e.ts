@@ -44,34 +44,34 @@ async function runTests() {
       return { status: res.status, data };
     }
 
-    console.log('\n--- 1. Testing L2 Heavy Hex Encoding Guard ---');
+    console.log('\n--- 1. Testing L3c Heavy Hex Encoding Guard ---');
     const hexRes = await sendQuery('SELECT * FROM users WHERE id = 0x41 AND val = 0x42 AND num = 0x43 AND flag = 0x44');
     console.log(`Status: ${hexRes.status}`);
     console.log(`Response:`, hexRes.data);
-    if (hexRes.status !== 400 || hexRes.data.code !== 'INPUT_OBFUSCATION_BLOCKED') throw new Error('L2 Guard Failed');
+    if (hexRes.status !== 400 || hexRes.data.code !== 'INPUT_OBFUSCATION_BLOCKED') throw new Error('L3c Encoding Guard Failed');
 
-    console.log('\n--- 2. Testing L12 Homoglyph Shield ---');
+    console.log('\n--- 2. Testing L3b Homoglyph Shield ---');
     const homoglyphRes = await sendQuery('DRОP TАBLE users;');
     console.log(`Status: ${homoglyphRes.status}`);
     console.log(`Response:`, homoglyphRes.data);
-    if (homoglyphRes.status !== 403 || homoglyphRes.data.code !== 'AST_FIREWALL_BLOCKED') throw new Error('L12 Homoglyph / AST Guard Failed');
+    if (homoglyphRes.status !== 403 || homoglyphRes.data.code !== 'AST_FIREWALL_BLOCKED') throw new Error('L3b Homoglyph / L7 AST Guard Failed');
 
-    console.log('\n--- 3. Testing L4 Complexity Depth Guard ---');
+    console.log('\n--- 3. Testing L7 Complexity Depth Guard ---');
     const depthRes = await sendQuery('SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM (SELECT * FROM users as t1) as t2) as t3) as t4) as t5) as t6) as t7) as t8) as t9;');
     console.log(`Status: ${depthRes.status}`);
     console.log(`Response:`, depthRes.data);
-    if (depthRes.status !== 403 || !depthRes.data.error.includes('Depth limit')) throw new Error('L4 Complexity Guard Failed');
+    if (depthRes.status !== 403 || !depthRes.data.error.includes('Depth limit')) throw new Error('L7 Complexity Guard Failed');
 
-    console.log('\n--- 4. Triggering L10 Shadow Ban ---');
+    console.log('\n--- 4. Triggering L2 Shadow Ban ---');
     console.log('Sending 1 more threat to reach shadow ban threshold...');
     const shadowStart = Date.now();
     const shadowRes = await sendQuery('DELETE FROM users');
     const shadowElapsed = Date.now() - shadowStart;
     console.log(`Status: ${shadowRes.status}`);
     console.log(`Elapsed Time: ${shadowElapsed}ms`);
-    if (shadowElapsed < 2000) throw new Error('L10 Shadow Ban (Artificial Delay) Failed to Trigger');
+    if (shadowElapsed < 2000) throw new Error('L2 Shadow Ban (Artificial Delay) Failed to Trigger');
     
-    console.log('\n--- 5. Triggering L10 Hard Ban ---');
+    console.log('\n--- 5. Triggering L2 Hard Ban ---');
     console.log('Spamming 6 more threats to hit Hard Ban limit (10)...');
     for (let i = 0; i < 6; i++) {
       await sendQuery('DELETE FROM users');
@@ -79,9 +79,9 @@ async function runTests() {
     const hardBanRes = await sendQuery('SELECT * FROM users');
     console.log(`Status: ${hardBanRes.status}`);
     console.log(`Response:`, hardBanRes.data);
-    if (hardBanRes.status !== 403 || hardBanRes.data.code !== 'BEHAVIORAL_HARD_BAN') throw new Error('L10 Hard Ban Failed');
+    if (hardBanRes.status !== 403 || hardBanRes.data.code !== 'BEHAVIORAL_HARD_BAN') throw new Error('L2 Hard Ban Failed');
 
-    console.log('\n✅ ALL 20-LAYER E2E TESTS PASSED SUCCESSFULLY! The API is completely secure.');
+    console.log('\n✅ ALL 7-LAYER E2E TESTS PASSED SUCCESSFULLY! The API is completely secure.');
 
   } catch (err) {
     console.error('\n❌ E2E TEST FAILED:', err);
