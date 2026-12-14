@@ -3,8 +3,12 @@ import { supabase } from '../lib/supabase.js';
 import { 
   getWorkspace, 
   getAllWorkspaces, 
-  adminUpdateWorkspace 
+  adminUpdateWorkspace,
+  incrementWorkspaceQueryCount,
+  validateDatabaseUrl
 } from '../lib/db.js';
+import { decryptIfEncrypted } from '../lib/aes.js';
+import { getSuperAdminEmails } from '../lib/env.js';
 import { scrubPII } from '../lib/pii-scrubber.js';
 import { scanPrompt } from '../lib/prompt-firewall.js';
 import { validateQuery, validateQueryMySQL } from '../lib/ast-firewall.js';
@@ -13,6 +17,175 @@ import { checkBehavioralBan, recordThreat } from '../lib/guards/behavioral.js';
 import { GoogleGenAI } from '@google/genai';
 import pg from 'pg';
 import mysql from 'mysql2/promise';
+
+function scrubResultRows(rows: any): { rows: any; egressPiiScrubbed: boolean; egressPiiTypes: string[] } {
+  if (!Array.isArray(rows)) return { rows, egressPiiScrubbed: false, egressPiiTypes: [] };
+  const foundTypes = new Set<string>();
+  let scrubbed = false;
+
+  const cleaned = rows.map((row: any) => {
+    if (!row || typeof row !== 'object') return row;
+    const copy: Record<string, any> = { ...row };
+    for (const key of Object.keys(copy)) {
+      if (typeof copy[key] === 'string') {
+        const res = scrubPII(copy[key]);
+        if (res.count > 0) {
+          scrubbed = true;
+          res.detectedTypes.forEach((t) => foundTypes.add(t));
+          copy[key] = res.sanitized;
+        }
+      }
+    }
+    return copy;
+  });
+
+  return { rows: cleaned, egressPiiScrubbed: scrubbed, egressPiiTypes: Array.from(foundTypes) };
+}
+
+function maskDbUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null;
+  const decrypted = decryptIfEncrypted(rawUrl);
+  try {
+    const parsed = new URL(decrypted);
+    if (parsed.password) parsed.password = '****';
+    return parsed.toString();
+  } catch {
+    return '[ENCRYPTED CONNECTION]';
+  }
+}
+
+// 5-minute schema cache per workspace+dialect+blockedTables to avoid extra DB round-trips
+const schemaCache = new Map<string, { schemaText: string; fetchedAt: number }>();
+const SCHEMA_CACHE_TTL_MS = 5 * 60 * 1000;
+
+async function introspectDatabaseSchema(
+  dbUrl: string,
+  dialect: string,
+  blockedTables: string[]
+): Promise<string> {
+  const blockedSet = new Set(blockedTables.map((t) => t.trim().toLowerCase()).filter(Boolean));
+  const cacheKey = `${dialect}:${dbUrl}:${Array.from(blockedSet).sort().join(',')}`;
+  const cached = schemaCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < SCHEMA_CACHE_TTL_MS) {
+    return cached.schemaText;
+  }
+
+  let rows: Array<{ table_name: string; column_name: string; data_type: string }> = [];
+  let pgClient: InstanceType<typeof pg.Client> | null = null;
+  let mysqlConn: Awaited<ReturnType<typeof mysql.createConnection>> | null = null;
+
+  try {
+    if (dialect === 'postgres') {
+      const { Client } = pg;
+      const isLocalDb = dbUrl.includes('localhost') || dbUrl.includes('127.0.0.1');
+      pgClient = new Client({
+        connectionString: dbUrl,
+        connectionTimeoutMillis: 4000,
+        query_timeout: 4000,
+        statement_timeout: 4000,
+        ssl: isLocalDb ? false : { rejectUnauthorized: process.env.DB_SSL_STRICT === 'true' }
+      });
+      await pgClient.connect();
+      const res = await pgClient.query(
+        `SELECT table_name, column_name, data_type
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+         ORDER BY table_name, ordinal_position
+         LIMIT 300;`
+      );
+      rows = res.rows || [];
+    } else {
+      mysqlConn = await mysql.createConnection({ uri: dbUrl, connectTimeout: 4000 });
+      const [resRows] = await mysqlConn.execute(
+        `SELECT table_name AS table_name, column_name AS column_name, data_type AS data_type
+         FROM information_schema.columns
+         WHERE table_schema = DATABASE()
+         ORDER BY table_name, ordinal_position
+         LIMIT 300;`
+      );
+      rows = Array.isArray(resRows) ? (resRows as any[]) : [];
+    }
+  } catch (err: any) {
+    console.warn('[AdminZero] Schema introspection skipped:', err.message);
+    return '';
+  } finally {
+    if (pgClient) await pgClient.end().catch(() => {});
+    if (mysqlConn) await mysqlConn.end().catch(() => {});
+  }
+
+  const tablesMap = new Map<string, string[]>();
+  for (const r of rows) {
+    const tableName = String(r.table_name || '').trim();
+    const colName = String(r.column_name || '').trim();
+    const dataType = String(r.data_type || '').trim();
+    if (!tableName || !colName || blockedSet.has(tableName.toLowerCase())) continue;
+    if (!tablesMap.has(tableName)) tablesMap.set(tableName, []);
+    tablesMap.get(tableName)!.push(`${colName} (${dataType})`);
+  }
+
+  const lines: string[] = [];
+  for (const [table, cols] of tablesMap.entries()) {
+    lines.push(`Table ${table}: ${cols.join(', ')}`);
+  }
+
+  const schemaText = lines.join('\n').slice(0, 4000);
+  schemaCache.set(cacheKey, { schemaText, fetchedAt: Date.now() });
+  return schemaText;
+}
+
+function resolveFeatureFlags(features: any, workspace: any) {
+  const f = features && typeof features === 'object' ? features : {};
+  const usePromptFirewall =
+    f.use_prompt_firewall !== undefined ? f.use_prompt_firewall !== false : workspace.config_prompt !== false;
+  const usePiiScrubber =
+    f.use_pii_scrubber !== undefined ? f.use_pii_scrubber !== false : workspace.config_pii !== false;
+  const useAstFirewall =
+    f.use_ast_firewall !== undefined ? f.use_ast_firewall !== false : workspace.config_ast !== false;
+  return { usePromptFirewall, usePiiScrubber, useAstFirewall };
+}
+
+async function resolveApiKeyAuth(
+  req: Request,
+  licenseKeyFromBody: any,
+  auditEvent: any
+): Promise<{ workspaceId?: string; apiKeyRecord?: any; errorStatus?: number; errorBody?: any }> {
+  let apiKey = '';
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    apiKey = authHeader.substring(7).trim();
+  } else if (licenseKeyFromBody) {
+    apiKey = String(licenseKeyFromBody).trim();
+  }
+
+  if (!apiKey) {
+    return {
+      errorStatus: 401,
+      errorBody: { error: 'Missing authentication credentials. Provide Bearer Token in Authorization header or license_key in body.' }
+    };
+  }
+
+  if (apiKey.startsWith('az_sk_live_')) {
+    const { data, error: keyErr } = await supabase
+      .from('api_keys')
+      .select('*')
+      .eq('key_value', apiKey)
+      .single();
+
+    if (keyErr || !data) {
+      logAuditEvent({ ...auditEvent, licenseKey: 'unknown', status: 'blocked', threatType: 'INVALID_API_KEY' });
+      return { errorStatus: 401, errorBody: { error: 'Invalid or unregistered API Key.', code: 'INVALID_API_KEY' } };
+    }
+
+    if (data.status !== 'active') {
+      logAuditEvent({ ...auditEvent, licenseKey: data.workspace_id, status: 'blocked', threatType: 'REVOKED_API_KEY' });
+      return { errorStatus: 401, errorBody: { error: 'This API Key has been revoked.', code: 'REVOKED_API_KEY' } };
+    }
+
+    return { workspaceId: data.workspace_id, apiKeyRecord: data };
+  }
+
+  return { workspaceId: apiKey, apiKeyRecord: null };
+}
 
 export const apiRouter = Router();
 
@@ -76,7 +249,7 @@ async function authenticateSuperAdmin(req: Request): Promise<boolean> {
     const { data: { user }, error } = await supabase.auth.getUser(token);
     if (error || !user) return false;
     
-    return ['issakrajraj@gmail.com', 'issakraj.123@gmail.com'].includes(user.email || '');
+    return getSuperAdminEmails().includes((user.email || '').toLowerCase());
   } catch (err) {
     return false;
   }
@@ -113,8 +286,7 @@ function checkDemoRateLimit(ip: string) {
 apiRouter.post('/v1/demo/query', async (req: Request, res: Response) => {
   const startTime = Date.now();
   try {
-    const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown';
-    const clientIp = Array.isArray(ip) ? ip[0] : ip;
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
 
     if (!checkDemoRateLimit(clientIp)) {
       return res.status(429).json({ error: 'Demo rate limit exceeded. Max 5 requests per minute.', code: 'RATE_LIMITED' });
@@ -217,61 +389,24 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
       prompt,
       license_key,
       db_url,
-      db_dialect = 'postgres',
+      db_dialect,
       blocked_tables = [],
       mode = 'sql',
-      features = {}
+      features = {},
+      schema
     } = req.body;
-    
-    const usePromptFirewall = features.use_prompt_firewall !== false;
-    const usePiiScrubber = features.use_pii_scrubber !== false;
-    const useAstFirewall = features.use_ast_firewall !== false;
-
-    // Calculate Compute Cost
-    const queryCost = 1 + (usePiiScrubber ? 1 : 0) + (usePromptFirewall ? 1 : 0) + (useAstFirewall ? 2 : 0);
 
     // ── 0. Authentication Resolution ─────────────────────────────────────
-    let apiKey = '';
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      apiKey = authHeader.substring(7).trim();
-    } else if (license_key) {
-      apiKey = String(license_key).trim();
-    }
-
-    if (!apiKey) {
-      return res.status(401).json({ error: 'Missing authentication credentials. Provide Bearer Token in Authorization header or license_key in body.' });
+    const authRes = await resolveApiKeyAuth(req, license_key, auditEvent);
+    if (authRes.errorStatus) {
+      return res.status(authRes.errorStatus).json(authRes.errorBody);
     }
     if (!prompt) {
       return res.status(400).json({ error: 'Missing prompt in request body.' });
     }
 
-    let workspaceId = '';
-    let apiKeyRecord: any = null;
-
-    if (apiKey.startsWith('az_sk_live_')) {
-      const { data, error: keyErr } = await supabase
-        .from('api_keys')
-        .select('*')
-        .eq('key_value', apiKey)
-        .single();
-        
-      if (keyErr || !data) {
-        logAuditEvent({ ...auditEvent, licenseKey: 'unknown', status: 'blocked', threatType: 'INVALID_API_KEY' });
-        return res.status(401).json({ error: 'Invalid or unregistered API Key.', code: 'INVALID_API_KEY' });
-      }
-      
-      if (data.status !== 'active') {
-        logAuditEvent({ ...auditEvent, licenseKey: data.workspace_id, status: 'blocked', threatType: 'REVOKED_API_KEY' });
-        return res.status(401).json({ error: 'This API Key has been revoked.', code: 'REVOKED_API_KEY' });
-      }
-      
-      workspaceId = data.workspace_id;
-      apiKeyRecord = data;
-    } else {
-      // Backward compatibility: Treat directly as license key/team_id
-      workspaceId = apiKey;
-    }
+    const workspaceId = authRes.workspaceId!;
+    const apiKeyRecord = authRes.apiKeyRecord;
 
     auditEvent.licenseKey = workspaceId;
     auditEvent.prompt = prompt;
@@ -302,7 +437,7 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
     }
     const cleanPrompt = normResult.normalized;
 
-    // ── 2. Workspace Validation + Credit Check ───────────────────────────
+    // ── 2. Workspace Validation + Feature Flags + Credit Check ───────────
     const workspace = await getWorkspace(workspaceId);
     if (!workspace) {
       logAuditEvent({ ...auditEvent, status: 'blocked', threatType: 'INVALID_LICENSE' });
@@ -319,6 +454,9 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
           if (error) console.error('Error updating last_used_at for api_key:', error);
         });
     }
+
+    const { usePromptFirewall, usePiiScrubber, useAstFirewall } = resolveFeatureFlags(features, workspace);
+    const queryCost = 1 + (usePiiScrubber ? 1 : 0) + (usePromptFirewall ? 1 : 0) + (useAstFirewall ? 2 : 0);
 
     const creditsUsed = workspace.query_count || 0;
     const creditsMax = workspace.max_queries || 500;
@@ -362,7 +500,7 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
     }
 
     // ── 5. Resolve DB connection ─────────────────────────────────────────
-    const resolvedDbUrl = db_url || workspace.db_url;
+    const resolvedDbUrl = db_url ? String(db_url).trim() : decryptIfEncrypted(workspace.db_url || '');
     const resolvedDialect = db_dialect || workspace.db_dialect || 'postgres';
     const resolvedBlockedTables = blocked_tables.length > 0
       ? blocked_tables
@@ -372,15 +510,28 @@ apiRouter.post('/v1/query', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'No database URL configured.', code: 'NO_DB_URL' });
     }
 
-    // ── L6. Text-to-SQL via Gemini ───────────────────────────────────────
+    const dbUrlCheck = validateDatabaseUrl(resolvedDbUrl);
+    if (!dbUrlCheck.valid) {
+      return res.status(400).json({ error: dbUrlCheck.reason || 'Invalid database URL.', code: 'INVALID_DB_URL' });
+    }
+
+    // ── L6. Text-to-SQL via Gemini (with Schema Introspection) ──────────
     let generatedSQL = sanitizedPrompt; 
 
     const geminiKey = process.env.GEMINI_API_KEY;
     if (geminiKey && mode === 'sql') {
       try {
+        const schemaContext =
+          typeof schema === 'string' && schema.trim()
+            ? schema.trim().slice(0, 4000)
+            : await introspectDatabaseSchema(resolvedDbUrl, resolvedDialect, resolvedBlockedTables);
+
         const ai = new GoogleGenAI({ apiKey: geminiKey });
+        const schemaSection = schemaContext
+          ? `\nDatabase Schema (use ONLY these exact tables and columns):\n${schemaContext}\n`
+          : '';
         const systemInstruction = `You are a secure ${resolvedDialect} SQL compiler. 
-Convert the user's natural language question into a safe, read-only SQL SELECT query.
+Convert the user's natural language question into a safe, read-only SQL SELECT query.${schemaSection}
 Rules:
 - Output ONLY the raw SQL. No markdown, no backticks, no explanation.
 - Only SELECT statements are allowed.
@@ -425,23 +576,31 @@ Rules:
 
     // ── 8. Database Execution ────────────────────────────────────────────
     let queryResult: any = [];
+    let pgClient: InstanceType<typeof pg.Client> | null = null;
+    let mysqlConn: Awaited<ReturnType<typeof mysql.createConnection>> | null = null;
     try {
       if (resolvedDialect === 'postgres') {
         const { Client } = pg;
-        const client = new Client({
+        const isLocalDb = resolvedDbUrl.includes('localhost') || resolvedDbUrl.includes('127.0.0.1');
+        pgClient = new Client({
           connectionString: resolvedDbUrl,
           connectionTimeoutMillis: 8000,
-          ssl: resolvedDbUrl.includes('localhost') ? false : { rejectUnauthorized: false }
+          query_timeout: 8000,
+          statement_timeout: 8000,
+          ssl: isLocalDb
+            ? false
+            : { rejectUnauthorized: process.env.DB_SSL_STRICT === 'true' }
         });
-        await client.connect();
-        const dbRes = await client.query(generatedSQL);
+        await pgClient.connect();
+        const dbRes = await pgClient.query(generatedSQL);
         queryResult = dbRes.rows;
-        await client.end();
       } else {
-        const connection = await mysql.createConnection(resolvedDbUrl);
-        const [rows] = await connection.execute(generatedSQL);
+        mysqlConn = await mysql.createConnection({
+          uri: resolvedDbUrl,
+          connectTimeout: 8000
+        });
+        const [rows] = await mysqlConn.execute(generatedSQL);
         queryResult = rows;
-        await connection.end();
       }
     } catch (dbErr: any) {
       logAuditEvent({
@@ -451,12 +610,33 @@ Rules:
         executionMs: Date.now() - startTime
       });
       return res.status(500).json({ error: `Database execution failed: ${dbErr.message}`, code: 'DB_ERROR', sql: generatedSQL });
+    } finally {
+      if (pgClient) {
+        await pgClient.end().catch(() => {});
+      }
+      if (mysqlConn) {
+        await mysqlConn.end().catch(() => {});
+      }
+    }
+
+    // ── 8b. Outbound Egress PII Scrubbing (L5) ───────────────────────────
+    let egressPiiScrubbed = false;
+    let egressPiiTypes: string[] = [];
+    if (usePiiScrubber) {
+      const egressResult = scrubResultRows(queryResult);
+      queryResult = egressResult.rows;
+      egressPiiScrubbed = egressResult.egressPiiScrubbed;
+      egressPiiTypes = egressResult.egressPiiTypes;
+      if (egressPiiScrubbed) {
+        auditEvent.piiDetected = true;
+        auditEvent.piiTypes = Array.from(new Set([...auditEvent.piiTypes, ...egressPiiTypes]));
+      }
     }
 
     const executionMs = Date.now() - startTime;
 
     // ── 9. Deduct Credit + Log Success ──────────────────────────────────
-    adminUpdateWorkspace(workspaceId, { query_count: creditsUsed + queryCost })
+    incrementWorkspaceQueryCount(workspaceId, queryCost)
       .catch((err) => console.error('[AdminZero] Failed to deduct query credits:', err));
 
     logAuditEvent({
@@ -467,7 +647,7 @@ Rules:
     });
 
     res.set('X-AdminZero-Credits-Remaining', String(creditsMax - creditsUsed - queryCost));
-    res.set('X-AdminZero-PII-Scrubbed', String(piiScrubbed));
+    res.set('X-AdminZero-PII-Scrubbed', String(piiScrubbed || egressPiiScrubbed));
 
     // ── 10. Return Response ──────────────────────────────────────────────
     return res.status(200).json({
@@ -479,8 +659,8 @@ Rules:
         executionMs,
         creditsUsed: creditsUsed + queryCost,
         creditsRemaining: creditsMax - creditsUsed - queryCost,
-        piiScrubbed: piiScrubbed,
-        piiTypesFound: piiTypesFound,
+        piiScrubbed: piiScrubbed || egressPiiScrubbed,
+        piiTypesFound: Array.from(new Set([...piiTypesFound, ...egressPiiTypes])),
         queryCost: queryCost,
         rateLimit: { remaining: rateCheck.remaining, resetInSeconds: 60 }
       }
@@ -494,6 +674,151 @@ Rules:
 });
 
 /**
+ * POST /api/v1/query/vector
+ * Guarded Vector DB / RAG query sanitizer (runs L1-L5: Auth, Rate Limit, Behavioral, Normalizer, Prompt WAF, PII Scrubber).
+ */
+apiRouter.post('/v1/query/vector', async (req: Request, res: Response) => {
+  const startTime = Date.now();
+  const auditEvent = { status: 'unknown', prompt: '', sql: '', piiDetected: false, piiTypes: [] as string[], licenseKey: '', threatType: '', executionMs: 0, rowsReturned: 0 };
+
+  try {
+    const { query, prompt, collection = 'default', top_k = 10, license_key, features = {} } = req.body;
+    const rawQuery = query || prompt;
+
+    const authRes = await resolveApiKeyAuth(req, license_key, auditEvent);
+    if (authRes.errorStatus) {
+      return res.status(authRes.errorStatus).json(authRes.errorBody);
+    }
+    if (!rawQuery || typeof rawQuery !== 'string') {
+      return res.status(400).json({ error: 'Missing query in request body.' });
+    }
+
+    const workspaceId = authRes.workspaceId!;
+    const apiKeyRecord = authRes.apiKeyRecord;
+    auditEvent.licenseKey = workspaceId;
+    auditEvent.prompt = rawQuery;
+
+    // L1: Rate limiting
+    const rateCheck = checkRateLimit(workspaceId);
+    if (!rateCheck.allowed) {
+      logAuditEvent({ ...auditEvent, status: 'rate_limited', threatType: 'RATE_LIMIT_EXCEEDED' });
+      res.set('X-RateLimit-Remaining', '0');
+      res.set('X-RateLimit-Reset', '60');
+      return res.status(429).json({ error: 'Rate limit exceeded. Maximum 30 requests per minute.', code: 'RATE_LIMITED' });
+    }
+    res.set('X-RateLimit-Remaining', String(rateCheck.remaining));
+
+    // L2: Behavioral guard
+    const banStatus = await checkBehavioralBan(workspaceId);
+    if (banStatus.blocked) {
+      logAuditEvent({ ...auditEvent, status: 'blocked', threatType: 'BEHAVIORAL_HARD_BAN' });
+      return res.status(403).json({ error: banStatus.reason, code: 'BEHAVIORAL_HARD_BAN' });
+    }
+
+    // L3: Input normalizer
+    const normResult = normalizeAndValidateInput(rawQuery);
+    if (!normResult.safe) {
+      recordThreat(workspaceId);
+      logAuditEvent({ ...auditEvent, status: 'blocked', threatType: 'INPUT_OBFUSCATION' });
+      return res.status(400).json({ error: normResult.reason, code: 'INPUT_OBFUSCATION_BLOCKED' });
+    }
+    const cleanQuery = normResult.normalized;
+
+    // Workspace + credit quota check
+    const workspace = await getWorkspace(workspaceId);
+    if (!workspace) {
+      logAuditEvent({ ...auditEvent, status: 'blocked', threatType: 'INVALID_LICENSE' });
+      return res.status(401).json({ error: 'Invalid or unregistered workspace.', code: 'INVALID_LICENSE' });
+    }
+
+    if (apiKeyRecord) {
+      supabase
+        .from('api_keys')
+        .update({ last_used_at: new Date().toISOString() })
+        .eq('id', apiKeyRecord.id)
+        .then(({ error }) => {
+          if (error) console.error('Error updating last_used_at for api_key:', error);
+        });
+    }
+
+    const { usePromptFirewall, usePiiScrubber } = resolveFeatureFlags(features, workspace);
+    const queryCost = 1 + (usePromptFirewall ? 1 : 0) + (usePiiScrubber ? 1 : 0);
+
+    const creditsUsed = workspace.query_count || 0;
+    const creditsMax = workspace.max_queries || 500;
+    if (creditsUsed + queryCost > creditsMax) {
+      logAuditEvent({ ...auditEvent, status: 'blocked', threatType: 'QUOTA_EXCEEDED' });
+      return res.status(402).json({ error: `Insufficient compute credits. Request requires ${queryCost} credits, but only ${creditsMax - creditsUsed} remaining.`, code: 'QUOTA_EXCEEDED' });
+    }
+
+    // L4: Prompt injection firewall
+    if (usePromptFirewall) {
+      const promptScan = scanPrompt(cleanQuery);
+      if (!promptScan.safe) {
+        recordThreat(workspaceId);
+        const topThreat = promptScan.threats[0];
+        logAuditEvent({ ...auditEvent, status: 'blocked', threatType: `PROMPT_INJECTION:${topThreat.type}` });
+        return res.status(403).json({
+          error: '[AdminZero Firewall] THREAT BLOCKED: Prompt injection attempt detected.',
+          code: 'PROMPT_INJECTION',
+          threatType: topThreat.type,
+          severity: topThreat.severity,
+          riskScore: promptScan.riskScore
+        });
+      }
+    }
+
+    // L5: PII scrubber
+    let sanitizedQuery = cleanQuery;
+    let piiScrubbed = false;
+    let piiTypesFound: string[] = [];
+    if (usePiiScrubber) {
+      const piiResult = scrubPII(cleanQuery);
+      sanitizedQuery = piiResult.sanitized;
+      piiScrubbed = piiResult.count > 0;
+      piiTypesFound = piiResult.detectedTypes;
+      auditEvent.piiDetected = piiScrubbed;
+      auditEvent.piiTypes = piiTypesFound;
+    }
+
+    const executionMs = Date.now() - startTime;
+    incrementWorkspaceQueryCount(workspaceId, queryCost)
+      .catch((err) => console.error('[AdminZero] Failed to deduct vector credits:', err));
+
+    logAuditEvent({
+      ...auditEvent,
+      sql: `[VECTOR:${collection}]`,
+      status: 'success',
+      executionMs,
+      rowsReturned: 0
+    });
+
+    res.set('X-AdminZero-Credits-Remaining', String(creditsMax - creditsUsed - queryCost));
+    res.set('X-AdminZero-PII-Scrubbed', String(piiScrubbed));
+
+    return res.status(200).json({
+      status: 'success',
+      sanitizedQuery,
+      collection,
+      top_k,
+      meta: {
+        executionMs,
+        creditsUsed: creditsUsed + queryCost,
+        creditsRemaining: creditsMax - creditsUsed - queryCost,
+        piiScrubbed,
+        piiTypesFound,
+        queryCost,
+        rateLimit: { remaining: rateCheck.remaining, resetInSeconds: 60 }
+      }
+    });
+  } catch (err: any) {
+    console.error('[AdminZero /v1/query/vector] Unhandled error:', err);
+    logAuditEvent({ ...auditEvent, status: 'error', threatType: 'INTERNAL_ERROR' });
+    return res.status(500).json({ error: 'Internal server error.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
  * POST /api/v1/license/sync
  * Syncs usage credits and threat metrics from downloadable local agents.
  */
@@ -501,8 +826,21 @@ apiRouter.post('/v1/license/sync', async (req: Request, res: Response) => {
   try {
     const { licenseKey, queryCountIncrement, threatsBlockedIncrement } = req.body;
 
-    if (!licenseKey) {
+    if (!licenseKey || typeof licenseKey !== 'string') {
       return res.status(400).json({ active: false, error: 'Missing licenseKey parameter.' });
+    }
+
+    const increment = Number(queryCountIncrement) || 0;
+    const threatsInc = Number(threatsBlockedIncrement) || 0;
+    if (
+      !Number.isInteger(increment) ||
+      !Number.isInteger(threatsInc) ||
+      increment < 0 ||
+      increment > 50 ||
+      threatsInc < 0 ||
+      threatsInc > 50
+    ) {
+      return res.status(400).json({ active: false, error: 'Increment values must be integers between 0 and 50.' });
     }
 
     // 1. Fetch license workspace details
@@ -511,16 +849,31 @@ apiRouter.post('/v1/license/sync', async (req: Request, res: Response) => {
       return res.status(404).json({ active: false, error: 'License key not registered.' });
     }
 
+    // Optional Bearer API Key verification when provided
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const apiKey = authHeader.substring(7).trim();
+      const { data: keyData, error: keyErr } = await supabase
+        .from('api_keys')
+        .select('workspace_id, status')
+        .eq('key_value', apiKey)
+        .single();
+      if (keyErr || !keyData || keyData.status !== 'active' || keyData.workspace_id !== licenseKey.trim()) {
+        return res.status(401).json({ active: false, error: 'Invalid API key for this workspace.' });
+      }
+    }
+
     // 2. Increment query counts
-    const increment = Number(queryCountIncrement) || 0;
     const newQueryCount = (ws.query_count || 0) + increment;
-    await adminUpdateWorkspace(licenseKey, { query_count: newQueryCount });
+    if (increment > 0) {
+      await incrementWorkspaceQueryCount(licenseKey, increment);
+    }
 
     // 3. Log query telemetry logs
-    if (Number(threatsBlockedIncrement) > 0) {
+    if (threatsInc > 0) {
       await supabase.from('query_logs').insert([{
         workspace_id: licenseKey,
-        user_prompt: `Blocked ${threatsBlockedIncrement} malicious P2SQL injection attempts locally.`,
+        user_prompt: `Blocked ${threatsInc} malicious P2SQL injection attempts locally.`,
         status: 'failed'
       }]);
     } else if (increment > 0) {
@@ -582,6 +935,7 @@ apiRouter.get('/admin/workspaces', async (req: Request, res: Response) => {
       
       return {
         ...ws,
+        db_url: maskDbUrl(ws.db_url),
         email: matchedUser ? matchedUser.email : 'Unknown / Deleted User',
         last_sign_in_at: matchedUser ? matchedUser.last_sign_in_at : null,
         user_created_at: matchedUser ? matchedUser.created_at : null,

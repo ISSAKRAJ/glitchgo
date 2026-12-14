@@ -53,22 +53,25 @@ export async function POST(req: NextRequest) {
         return new Response('OK', { status: 200 });
       }
 
-      let creditsToAdd = 100000; // Default fallback to Growth Pack
-      let newTier = 'pro';
+      let creditsToAdd = 0;
+      let newTier = '';
 
       const starterVariant = process.env.LEMON_SQUEEZY_STARTER_VARIANT_ID;
       const growthVariant = process.env.LEMON_SQUEEZY_GROWTH_VARIANT_ID;
       const scaleVariant = process.env.LEMON_SQUEEZY_SCALE_VARIANT_ID;
 
-      if (variantId === starterVariant) {
+      if (starterVariant && variantId === starterVariant) {
         creditsToAdd = 15000;
         newTier = 'pro';
-      } else if (variantId === growthVariant) {
+      } else if (growthVariant && variantId === growthVariant) {
         creditsToAdd = 100000;
         newTier = 'pro';
-      } else if (variantId === scaleVariant) {
+      } else if (scaleVariant && variantId === scaleVariant) {
         creditsToAdd = 500000;
         newTier = 'team';
+      } else {
+        console.error(`Unrecognized Lemon Squeezy variant_id "${variantId}" for order_created.`);
+        return new Response('Unknown or unconfigured variant ID', { status: 400 });
       }
 
       console.log(`Lemon Squeezy Order: Top-up for team ${teamId}, adding ${creditsToAdd} credits, setting tier ${newTier}`);

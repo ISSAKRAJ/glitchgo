@@ -19,7 +19,7 @@ const KB = {
   },
   install: {
     triggers: ['install', 'download', 'setup', 'get started', 'start', 'how to install', 'exe', 'dmg', 'appimage'],
-    reply: () => `**Integrating AdminZero is free — but requires a free account.**\n\n🔑 **Step 1:** Create your free account at **glitchgo.tech/signup**\n📥 **Step 2:** Your API License Key will appear in the **Client Portal** the moment you sign up\n🚀 **Step 3:** Use the key in your API requests:\n\nJust send a POST request to "https://glitchgo.onrender.com/api/v1/query" with your prompt and license key!\n\nSign up free → **glitchgo.tech/signup**`
+    reply: () => `**Integrating AdminZero is free — but requires a free account.**\n\n🔑 **Step 1:** Create your free account at **www.glitchgo.tech/signup**\n📥 **Step 2:** Your API Key (\`az_sk_live_...\`) can be generated in the **Client Portal**\n🚀 **Step 3:** Use the key in your API requests:\n\nJust send a POST request to "https://www.glitchgo.tech/api/v1/query" with your prompt and Bearer API key!\n\nSign up free → **www.glitchgo.tech/signup**`
   },
   pricing: {
     triggers: ['price', 'pricing', 'plan', 'cost', 'how much', 'free', 'paid', 'subscription', 'rupee', 'inr', '₹', 'startup', 'enterprise', 'scale', 'pro', 'team'],

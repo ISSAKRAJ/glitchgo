@@ -5,7 +5,8 @@ import { NextResponse } from 'next/server';
 export async function GET(request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get('code');
-  const next = searchParams.get('next') ?? '/portal';
+  const rawNext = searchParams.get('next') ?? '/portal';
+  const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/portal';
 
   if (code) {
     const cookieStore = await cookies();

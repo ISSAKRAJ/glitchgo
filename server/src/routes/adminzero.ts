@@ -1,38 +1,110 @@
 import { Router, Request, Response } from 'express';
-import { Client } from 'pg';
-import { getAllWorkspaces, checkUtrExists, adminUpdateWorkspace, getWorkspace } from '../lib/db.js';
+import { getAllWorkspaces, checkUtrExists, adminUpdateWorkspace, getWorkspace, validateDatabaseUrl } from '../lib/db.js';
+import { encrypt } from '../lib/aes.js';
+import { getSuperAdminEmails } from '../lib/env.js';
 import { supabase } from '../lib/supabase.js';
 import { GoogleGenAI } from '@google/genai';
 
 export const adminzeroRouter = Router();
 
-async function getUserIdFromRequest(req: Request): Promise<string | null> {
+async function getUserFromRequest(req: Request): Promise<{ id: string; email: string } | null> {
   try {
     const authHeader = req.headers['authorization'];
-    if (!authHeader) return null;
-    const token = authHeader.replace('Bearer ', '').trim();
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    const token = authHeader.substring(7).trim();
     if (!token) return null;
     const { data: { user }, error } = await supabase.auth.getUser(token);
     if (error || !user) return null;
-    return user.id;
+    return { id: user.id, email: (user.email || '').toLowerCase() };
   } catch (err) {
     console.error('Error authenticating user in verify API:', err);
     return null;
   }
 }
 
+async function getUserIdFromRequest(req: Request): Promise<string | null> {
+  const user = await getUserFromRequest(req);
+  return user ? user.id : null;
+}
 
 /**
  * GET /api/adminzero/workspaces
- * Lists all Slack workspace installations.
+ * Lists workspaces for the authenticated user (or all for Super Admin), with sensitive secrets redacted.
  */
 adminzeroRouter.get('/workspaces', async (req: Request, res: Response) => {
   try {
-    const workspaces = await getAllWorkspaces();
-    return res.json(workspaces);
+    const user = await getUserFromRequest(req);
+    if (!user) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Authentication required.' });
+    }
+
+    const isSuperAdmin = getSuperAdminEmails().includes(user.email);
+    let workspaces = await getAllWorkspaces();
+    if (!isSuperAdmin) {
+      workspaces = workspaces.filter((ws: any) => ws.user_id === user.id);
+    }
+
+    const sanitized = workspaces.map((ws: any) => {
+      const { encrypted_bot_access_token: _tok, db_url, ...rest } = ws;
+      return {
+        ...rest,
+        db_configured: Boolean(db_url)
+      };
+    });
+
+    return res.json(sanitized);
   } catch (error: any) {
     console.error('Error fetching workspaces:', error);
     return res.status(500).json({ error: 'Internal Server Error' });
+  }
+});
+
+/**
+ * POST /api/adminzero/workspaces/db-config
+ * Encrypts and stores the workspace database connection string using AES-256-GCM.
+ */
+adminzeroRouter.post('/workspaces/db-config', async (req: Request, res: Response) => {
+  try {
+    const userId = await getUserIdFromRequest(req);
+    if (!userId) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Invalid session' });
+    }
+
+    const { team_id, db_url, db_dialect = 'postgres' } = req.body;
+    if (!team_id || !db_url) {
+      return res.status(400).json({ success: false, error: 'Missing required parameters: team_id, db_url' });
+    }
+
+    if (!['postgres', 'mysql'].includes(db_dialect)) {
+      return res.status(400).json({ success: false, error: 'Unsupported database dialect. Use postgres or mysql.' });
+    }
+
+    const ws = await getWorkspace(team_id);
+    if (!ws) {
+      return res.status(404).json({ success: false, error: 'Workspace not found' });
+    }
+    if (ws.user_id !== userId) {
+      return res.status(403).json({ success: false, error: 'Forbidden: You do not own this workspace' });
+    }
+
+    const urlCheck = validateDatabaseUrl(db_url);
+    if (!urlCheck.valid) {
+      return res.status(400).json({ success: false, error: urlCheck.reason || 'Invalid database URL.' });
+    }
+
+    const encryptedUrl = encrypt(String(db_url).trim());
+    await adminUpdateWorkspace(team_id, {
+      db_url: encryptedUrl,
+      db_dialect
+    });
+
+    return res.json({
+      success: true,
+      message: 'Database configuration encrypted with AES-256-GCM and saved.'
+    });
+  } catch (error: any) {
+    console.error('Error saving encrypted DB config:', error);
+    return res.status(500).json({ success: false, error: error.message || 'Internal Server Error' });
   }
 });
 
@@ -215,6 +287,10 @@ adminzeroRouter.post('/services/verify-upi', async (req: Request, res: Response)
       return res.status(404).json({ success: false, error: 'Service request/ticket not found' });
     }
 
+    if (String(ticket.status || '').toLowerCase() === 'paid') {
+      return res.status(409).json({ success: false, error: 'This service ticket is already marked as Paid.' });
+    }
+
     if (!ticket.quoted_price) {
       return res.status(400).json({ success: false, error: 'No price has been quoted for this ticket yet.' });
     }
@@ -248,7 +324,7 @@ adminzeroRouter.post('/services/verify-upi', async (req: Request, res: Response)
         .from('client_requests')
         .update({
           payment_link: utr,
-          status: 'Paid'
+          status: 'Payment Pending Review'
         })
         .eq('id', ticket_id);
 
@@ -259,7 +335,7 @@ adminzeroRouter.post('/services/verify-upi', async (req: Request, res: Response)
       return res.json({
         success: true,
         pending: true,
-        message: 'Success! Your payment reference has been submitted. Our team will verify it and begin working shortly.',
+        message: 'Success! Your payment reference has been submitted for admin review. Our team will verify it and begin working shortly.',
         utr
       });
     }

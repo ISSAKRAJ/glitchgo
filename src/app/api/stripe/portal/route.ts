@@ -1,8 +1,39 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createServerClient } from '@supabase/ssr';
 import { getWorkspace } from '../../../../lib/db/supabase-workspaces';
+
+async function getAuthenticatedUserId(req: NextRequest): Promise<string | null> {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
+  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '';
+  if (!supabaseUrl || !supabaseAnonKey) return null;
+
+  const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+    cookies: {
+      getAll() {
+        return req.cookies.getAll();
+      },
+      setAll() {},
+    },
+  });
+
+  const authHeader = req.headers.get('authorization');
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.substring(7).trim();
+    const { data: { user } } = await supabase.auth.getUser(token);
+    if (user) return user.id;
+  }
+
+  const { data: { user } } = await supabase.auth.getUser();
+  return user ? user.id : null;
+}
 
 export async function POST(req: NextRequest) {
   try {
+    const userId = await getAuthenticatedUserId(req);
+    if (!userId) {
+      return NextResponse.json({ error: 'Unauthorized: Please sign in first.' }, { status: 401 });
+    }
+
     const body = await req.json();
     const { team_id } = body;
 
@@ -10,9 +41,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Missing team_id' }, { status: 400 });
     }
 
-    // Lookup workspace details to fetch the Lemon Squeezy Subscription ID (stored under stripe_subscription_id)
+    // Lookup workspace details and verify ownership
     const ws = await getWorkspace(team_id);
-    if (!ws || !ws.stripe_subscription_id) {
+    if (!ws) {
+      return NextResponse.json({ error: 'Workspace not found.' }, { status: 404 });
+    }
+    if (ws.user_id !== userId) {
+      return NextResponse.json({ error: 'Forbidden: You do not own this workspace.' }, { status: 403 });
+    }
+    if (!ws.stripe_subscription_id) {
       return NextResponse.json({ error: 'No active billing profile found for this workspace. Please subscribe first.' }, { status: 404 });
     }
 
@@ -26,7 +63,6 @@ export async function POST(req: NextRequest) {
 
     console.log(`Requesting signed billing portal URL for Lemon Squeezy Subscription: ${subscriptionId}`);
 
-    // Call the Lemon Squeezy API to fetch the subscription details (which contains the signed customer portal URL)
     const res = await fetch(`https://api.lemonsqueezy.com/v1/subscriptions/${subscriptionId}`, {
       method: 'GET',
       headers: {

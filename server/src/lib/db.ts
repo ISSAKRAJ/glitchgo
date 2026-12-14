@@ -20,14 +20,80 @@ export async function resetWorkspaceSubscription(stripeSubscriptionId: string): 
   const { error } = await supabase.from('workspaces').update({ tier: 'free', max_queries: 30, query_count: 0 }).eq('stripe_subscription_id', stripeSubscriptionId);
   if (error) { console.error('Error resetting workspace subscription:', error); throw error; }
 }
-export async function incrementWorkspaceQueryCount(teamId: string): Promise<void> {
-  const { error: rpcError } = await supabase.rpc('increment_query_count', { target_team_id: teamId.trim() });
-  if (!rpcError) return;
-  console.warn('RPC increment_query_count failed. Falling back to non-atomic update...', rpcError);
+export async function incrementWorkspaceQueryCount(teamId: string, amount: number = 1): Promise<void> {
+  const safeAmount = Math.max(0, Math.floor(amount));
+  if (safeAmount === 0) return;
+
+  if (safeAmount === 1) {
+    const { error: rpcError } = await supabase.rpc('increment_query_count', { target_team_id: teamId.trim() });
+    if (!rpcError) return;
+    console.warn('RPC increment_query_count failed. Falling back to update...', rpcError);
+  }
+
   const ws = await getWorkspace(teamId);
   if (!ws) throw new Error('Workspace not found for team: ' + teamId);
-  const { error: updateError } = await supabase.from('workspaces').update({ query_count: (ws.query_count || 0) + 1 }).eq('team_id', teamId.trim());
-  if (updateError) { console.error('Error in fallback query increment:', updateError); throw updateError; }
+  const { error: updateError } = await supabase
+    .from('workspaces')
+    .update({ query_count: (ws.query_count || 0) + safeAmount })
+    .eq('team_id', teamId.trim());
+  if (updateError) {
+    console.error('Error in query count increment:', updateError);
+    throw updateError;
+  }
+}
+
+/**
+ * Validates database connection URLs against supported dialects and SSRF-sensitive hosts.
+ */
+export function validateDatabaseUrl(rawUrl: string): { valid: boolean; reason?: string } {
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    return { valid: false, reason: 'Database URL is required.' };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { valid: false, reason: 'Invalid database connection URL format.' };
+  }
+
+  const allowedProtocols = ['postgres:', 'postgresql:', 'mysql:'];
+  if (!allowedProtocols.includes(parsed.protocol.toLowerCase())) {
+    return { valid: false, reason: 'Unsupported database protocol. Use postgres://, postgresql://, or mysql://.' };
+  }
+
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) {
+    return { valid: false, reason: 'Database URL is missing a hostname.' };
+  }
+
+  // Always block cloud instance metadata endpoints (AWS/GCP/Azure SSRF)
+  if (
+    host === '169.254.169.254' ||
+    host.startsWith('169.254.') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog'
+  ) {
+    return { valid: false, reason: 'Connection to cloud metadata hosts is forbidden.' };
+  }
+
+  // Block loopback & RFC1918 private network addresses in production unless explicitly allowed
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PRIVATE_DB_URLS !== 'true') {
+    const isPrivateIp =
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('127.') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+
+    if (isPrivateIp) {
+      return { valid: false, reason: 'Private or loopback database hosts are blocked in production.' };
+    }
+  }
+
+  return { valid: true };
 }
 export async function getWorkspaceToken(teamId: string): Promise<string | null> {
   const { data, error } = await supabase.from('workspaces').select('encrypted_bot_access_token').eq('team_id', teamId.trim()).single();

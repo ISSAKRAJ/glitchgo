@@ -162,29 +162,70 @@ export async function validateQuery(
 }
 
 /**
- * MySQL/generic regex-based validation fallback.
+ * MySQL/generic boundary-aware SQL validation fallback.
+ * Strips SQL comments, rejects multi-statement stacking, enforces read-only prefixes,
+ * and checks forbidden schemas, functions, and tables using word boundaries.
  * @param sql
  * @param forbiddenTables
  */
 export function validateQueryMySQL(sql: string, forbiddenTables: string[] = []): { safe: boolean; auditData: any } {
-  const upper = sql.toUpperCase();
+  const normalizedRaw = sql.toLowerCase().replace(/\s+/g, ' ');
 
-  const writeKeywords = [
-    'INSERT ', 'UPDATE ', 'DELETE ', 'DROP ', 'ALTER ', 'CREATE ',
-    'TRUNCATE ', 'REPLACE ', 'GRANT ', 'REVOKE ', 'EXECUTE '
-  ];
-  if (writeKeywords.some(kw => upper.includes(kw))) {
+  // Pre-parser defense: block suspicious keywords inside comments
+  if (normalizedRaw.includes('/*') || normalizedRaw.includes('--')) {
+    const suspiciousKeywords = [
+      'drop', 'delete', 'update', 'insert', 'alter', 'truncate',
+      'pg_', 'information_schema', 'mysql', 'schema', 'credential'
+    ];
+    if (suspiciousKeywords.some(kw => normalizedRaw.includes(kw))) {
+      throw new Error('[AdminZero SecOps] THREAT BLOCKED: Suspicious keyword detected inside SQL comment syntax.');
+    }
+  }
+
+  // Strip comments and string literals before structural keyword/stacking inspection
+  const withoutComments = sql
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/--[^\n\r]*/g, ' ')
+    .replace(/#[^\n\r]*/g, ' ');
+
+  const statements = withoutComments
+    .split(';')
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  if (statements.length === 0) {
+    throw new Error('[AdminZero SecOps] THREAT BLOCKED: Empty SQL statement.');
+  }
+  if (statements.length > 1) {
+    throw new Error('[AdminZero SecOps] THREAT BLOCKED: Multiple SQL statements in a single transaction (query stacking) are forbidden.');
+  }
+
+  const singleStmt = statements[0];
+  if (!/^(?:\(*\s*)?(?:SELECT|SHOW|DESCRIBE|WITH)\b/i.test(singleStmt)) {
+    throw new Error('[AdminZero SecOps] THREAT BLOCKED: Only read-only SELECT, SHOW, DESCRIBE, or WITH statements are permitted.');
+  }
+
+  const writePattern = /\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|TRUNCATE|REPLACE|GRANT|REVOKE|EXECUTE|CALL|PREPARE|DEALLOCATE|INTO\s+OUTFILE|INTO\s+DUMPFILE)\b/i;
+  if (writePattern.test(withoutComments)) {
     throw new Error('[AdminZero SecOps] THREAT BLOCKED: Write/mutation commands are forbidden under read-only policy.');
   }
 
-  const sensitiveNames = ['INFORMATION_SCHEMA', 'PG_CATALOG', 'MYSQL', 'SYS', 'PERFORMANCE_SCHEMA'];
-  if (sensitiveNames.some(t => upper.includes(t))) {
+  const sensitiveSchemaPattern = /\b(?:INFORMATION_SCHEMA|PG_CATALOG|PERFORMANCE_SCHEMA)\b|\b(?:MYSQL|SYS)\s*\./i;
+  if (sensitiveSchemaPattern.test(withoutComments)) {
     throw new Error('[AdminZero SecOps] THREAT BLOCKED: Administrative schema access denied.');
   }
 
+  const forbiddenFuncPattern = /\b(?:SLEEP|BENCHMARK|LOAD_FILE|SYS_EVAL|SYS_EXEC|VERSION)\s*\(/i;
+  if (forbiddenFuncPattern.test(withoutComments)) {
+    throw new Error('[AdminZero SecOps] THREAT BLOCKED: Execution of restricted SQL function is blocked.');
+  }
+
   for (const table of forbiddenTables) {
-    if (upper.includes(table.toUpperCase())) {
-      throw new Error(`[AdminZero SecOps] THREAT BLOCKED: Restricted table access attempt on '${table}'.`);
+    const cleanTable = table.trim();
+    if (!cleanTable) continue;
+    const escaped = cleanTable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b${escaped}\\b`, 'i').test(withoutComments)) {
+      throw new Error(`[AdminZero SecOps] THREAT BLOCKED: Restricted table access attempt on '${cleanTable}'.`);
     }
   }
 

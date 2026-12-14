@@ -1,12 +1,35 @@
 import crypto from 'crypto';
-import dotenv from 'dotenv';
-dotenv.config();
+import { loadServerEnv } from './env.js';
+
+loadServerEnv();
+
+let warnedFallback = false;
+
 const getEncryptionKey = (): Buffer => {
-  const rawKey = process.env.ENCRYPTION_KEY || 'default-fallback-insecure-key-32-chars';
-  return crypto.createHash('sha256').update(rawKey).digest();
+  const rawKey = process.env.ENCRYPTION_KEY;
+  if (!rawKey) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('CRITICAL: ENCRYPTION_KEY environment variable must be configured in production.');
+    }
+    if (!warnedFallback) {
+      warnedFallback = true;
+      console.warn('[AdminZero Crypto] WARNING: ENCRYPTION_KEY not set; using development fallback key.');
+    }
+  }
+  return crypto
+    .createHash('sha256')
+    .update(rawKey || 'default-fallback-insecure-key-32-chars')
+    .digest();
 };
+
 const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12;
+const ENCRYPTED_FORMAT_REGEX = /^[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/i;
+
+export function isEncrypted(value: string): boolean {
+  return typeof value === 'string' && ENCRYPTED_FORMAT_REGEX.test(value.trim());
+}
+
 export function encrypt(text: string): string {
   if (!text) return '';
   const key = getEncryptionKey();
@@ -17,6 +40,7 @@ export function encrypt(text: string): string {
   const authTag = cipher.getAuthTag().toString('hex');
   return iv.toString('hex') + ':' + authTag + ':' + encrypted;
 }
+
 export function decrypt(cipherText: string): string {
   if (!cipherText) return '';
   const parts = cipherText.split(':');
@@ -33,4 +57,13 @@ export function decrypt(cipherText: string): string {
   let decrypted = decipher.update(encrypted, undefined, 'utf8');
   decrypted += decipher.final('utf8');
   return decrypted;
+}
+
+/**
+ * Decrypts AES-256-GCM ciphertext if formatted as iv:authTag:cipher, otherwise returns raw value
+ * for backward compatibility with legacy plaintext values.
+ */
+export function decryptIfEncrypted(value: string): string {
+  if (!value) return '';
+  return isEncrypted(value) ? decrypt(value.trim()) : value;
 }

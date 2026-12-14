@@ -1,9 +1,6 @@
-import 'dotenv/config';
+import { loadServerEnv } from './lib/env.js';
 
-// Disable TLS verification for local dev environments to avoid cert issues
-if (process.env.NODE_ENV !== 'production') {
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
-}
+loadServerEnv();
 
 import express from 'express';
 import cors from 'cors';
@@ -12,6 +9,9 @@ import { adminzeroRouter } from './routes/adminzero.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+// Respect single proxy hop (Render / Vercel) for accurate req.ip rate limiting
+app.set('trust proxy', 1);
 
 // Configure allowed origins (supports comma-separated list of URLs)
 const defaultOrigins = [
@@ -29,11 +29,17 @@ app.use(cors({
   origin: allowedOrigins,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization']
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  exposedHeaders: [
+    'X-RateLimit-Remaining',
+    'X-RateLimit-Reset',
+    'X-AdminZero-Credits-Remaining',
+    'X-AdminZero-PII-Scrubbed'
+  ]
 }));
 
-// Body parser
-app.use(express.json());
+// Body parser with explicit payload limit (supports base64 UPI receipt uploads)
+app.use(express.json({ limit: '5mb' }));
 
 // Server health check
 app.get('/health', (_req, res) => {

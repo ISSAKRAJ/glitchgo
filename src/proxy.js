@@ -6,9 +6,14 @@ export async function proxy(request) {
   const host = request.headers.get('host') || '';
   const isLocalEnv = process.env.NODE_ENV === 'development' || host.includes('localhost') || host.includes('127.0.0.1');
 
-  // Enforce canonical www domain redirect in production
+  // Never redirect or run browser session middleware on API proxy/webhook endpoints
+  if (url.pathname.startsWith('/api/')) {
+    return NextResponse.next({ request });
+  }
+
+  // Enforce canonical www domain redirect in production (308 preserves HTTP method)
   if (!isLocalEnv && host === 'glitchgo.tech') {
-    return NextResponse.redirect(`https://www.glitchgo.tech${url.pathname}${url.search}`, 301);
+    return NextResponse.redirect(`https://www.glitchgo.tech${url.pathname}${url.search}`, 308);
   }
 
   let supabaseResponse = NextResponse.next({

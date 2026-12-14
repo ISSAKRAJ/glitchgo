@@ -93,7 +93,8 @@ export default function AdminZeroTab({ user, supabase }) {
 
   useEffect(() => {
     if (workspace) {
-      setDbUrl(workspace.db_url || '');
+      const isEnc = typeof workspace.db_url === 'string' && /^[0-9a-f]{24}:[0-9a-f]{32}:[0-9a-f]+$/i.test(workspace.db_url.trim());
+      setDbUrl(isEnc ? '' : (workspace.db_url || ''));
       setDbDialect(workspace.db_dialect || 'postgres');
       setFeatures({
         ast: workspace.config_ast !== false,
@@ -125,7 +126,10 @@ export default function AdminZeroTab({ user, supabase }) {
   const handleCreateKey = async (e) => {
     e.preventDefault();
     if (!workspace || !keyName.trim()) return;
-    const generatedVal = `az_sk_live_${Math.random().toString(36).substring(2, 10)}${Math.random().toString(36).substring(2, 10)}${Math.random().toString(36).substring(2, 10)}`;
+    const randomBytes = new Uint8Array(16);
+    window.crypto.getRandomValues(randomBytes);
+    const hexSecret = Array.from(randomBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    const generatedVal = `az_sk_live_${hexSecret}`;
     try {
       const { data, error } = await supabase
         .from('api_keys')
@@ -161,16 +165,32 @@ export default function AdminZeroTab({ user, supabase }) {
   };
 
   const saveDbConfig = async () => {
-    if (!workspace) return;
+    if (!workspace || !dbUrl.trim()) return;
     setDbSaving(true); setDbMessage(null);
     try {
-      const { error } = await supabase
-        .from('workspaces')
-        .update({ db_url: dbUrl, db_dialect: dbDialect })
-        .eq('team_id', workspace.team_id);
-      if (error) throw error;
-      setDbMessage({ type: 'success', text: 'Database configuration saved.' });
-      setWorkspace(prev => ({ ...prev, db_url: dbUrl, db_dialect: dbDialect }));
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error('Authentication session expired. Please sign in again.');
+      }
+      const res = await fetch('/api/adminzero/workspaces/db-config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          team_id: workspace.team_id,
+          db_url: dbUrl.trim(),
+          db_dialect: dbDialect
+        })
+      });
+      const result = await res.json();
+      if (!res.ok || !result.success) {
+        throw new Error(result.error || 'Failed to save encrypted database configuration.');
+      }
+      setDbMessage({ type: 'success', text: 'Database configuration encrypted (AES-256-GCM) and saved.' });
+      setDbUrl('');
+      setWorkspace(prev => ({ ...prev, db_url: 'encrypted', db_dialect: dbDialect }));
     } catch (err) {
       setDbMessage({ type: 'error', text: err.message || 'Failed to save.' });
     } finally {
@@ -533,7 +553,7 @@ export default function AdminZeroTab({ user, supabase }) {
                 type="password"
                 value={dbUrl}
                 onChange={e => setDbUrl(e.target.value)}
-                placeholder="postgresql://user:pass@host:5432/dbname"
+                placeholder={workspace?.db_url ? 'Encrypted connection saved (enter new URL to update)' : 'postgresql://user:pass@host:5432/dbname'}
                 className="flex-1 bg-zinc-950 border border-zinc-850 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder-zinc-700 focus:outline-none focus:border-brand-orange"
               />
               <button
@@ -566,7 +586,7 @@ export default function AdminZeroTab({ user, supabase }) {
 
             <div className="bg-zinc-950 border border-zinc-900 p-4 rounded-xl font-mono text-[10px] text-indigo-300 overflow-x-auto leading-relaxed relative">
               {cloudTab === 'sql' && (
-                <pre>{`fetch('https://glitchgo.tech/api/v1/query', {
+                <pre>{`fetch('https://www.glitchgo.tech/api/v1/query', {
   method: 'POST',
   headers: { 
     'Content-Type': 'application/json',
@@ -574,13 +594,13 @@ export default function AdminZeroTab({ user, supabase }) {
   },
   body: JSON.stringify({
     prompt: "Show me all orders from last week"
-    // db_url optional if saved in Step 2 above
+    // db_url & schema optional (auto-introspected if saved in Step 2)
   })
 })
 // Returns: { status, sql, data, meta: { piiScrubbed, creditsRemaining } }`}</pre>
               )}
               {cloudTab === 'vector' && (
-                <pre>{`fetch('https://glitchgo.tech/api/v1/query/vector', {
+                <pre>{`fetch('https://www.glitchgo.tech/api/v1/query/vector', {
   method: 'POST',
   headers: { 
     'Content-Type': 'application/json',
@@ -595,7 +615,7 @@ export default function AdminZeroTab({ user, supabase }) {
 // Returns sanitizedQuery — pass to Pinecone/Weaviate/ChromaDB`}</pre>
               )}
               {cloudTab === 'passthrough' && (
-                <pre>{`fetch('https://glitchgo.tech/api/v1/query', {
+                <pre>{`fetch('https://www.glitchgo.tech/api/v1/query', {
   method: 'POST',
   headers: { 
     'Content-Type': 'application/json',
@@ -610,8 +630,10 @@ export default function AdminZeroTab({ user, supabase }) {
               <button
                 onClick={() => copyToClipboard(
                   cloudTab === 'sql'
-                    ? `fetch('https://glitchgo.tech/api/v1/query', { method: 'POST', headers: {'Content-Type':'application/json','Authorization':'Bearer ${apiKeys.find(k => k.status === 'active')?.key_value || 'az_sk_live_your_secret_key'}'}, body: JSON.stringify({ prompt: "Show me all orders from last week" }) })`
-                    : `fetch('https://glitchgo.tech/api/v1/query/vector', { method: 'POST', headers: {'Content-Type':'application/json','Authorization':'Bearer ${apiKeys.find(k => k.status === 'active')?.key_value || 'az_sk_live_your_secret_key'}'}, body: JSON.stringify({ query: "your search query", collection: "your_collection" }) })`
+                    ? `fetch('https://www.glitchgo.tech/api/v1/query', { method: 'POST', headers: {'Content-Type':'application/json','Authorization':'Bearer ${apiKeys.find(k => k.status === 'active')?.key_value || 'az_sk_live_your_secret_key'}'}, body: JSON.stringify({ prompt: "Show me all orders from last week" }) })`
+                    : cloudTab === 'passthrough'
+                    ? `fetch('https://www.glitchgo.tech/api/v1/query', { method: 'POST', headers: {'Content-Type':'application/json','Authorization':'Bearer ${apiKeys.find(k => k.status === 'active')?.key_value || 'az_sk_live_your_secret_key'}'}, body: JSON.stringify({ prompt: "SELECT id, name FROM users WHERE active = true", mode: "passthrough" }) })`
+                    : `fetch('https://www.glitchgo.tech/api/v1/query/vector', { method: 'POST', headers: {'Content-Type':'application/json','Authorization':'Bearer ${apiKeys.find(k => k.status === 'active')?.key_value || 'az_sk_live_your_secret_key'}'}, body: JSON.stringify({ query: "your search query", collection: "your_collection" }) })`
                 )}
                 className="absolute right-3 top-3 p-1.5 hover:bg-slate-900 border border-slate-850 rounded text-slate-500 hover:text-white cursor-pointer"
                 title="Copy"
